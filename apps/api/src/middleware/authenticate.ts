@@ -3,6 +3,7 @@ import { config } from "../lib/config";
 import { redis } from "../lib/redis";
 import { extractApiKey, authenticateApiKey } from "./api-key-auth";
 import { verifyAccessToken } from "../lib/tokens";
+import type { GameSession } from "../db/queries/sessions";
 
 export interface AuthPayload {
   sub: string; // user ID
@@ -30,7 +31,16 @@ declare global {
   namespace Express {
     interface Request {
       user?: AuthPayload;
+      session?: GameSession;
+      sessionId?: string;
+      rawBody?: Buffer;
     }
+  }
+}
+
+declare module "http" {
+  interface IncomingMessage {
+    rawBody?: Buffer;
   }
 }
 
