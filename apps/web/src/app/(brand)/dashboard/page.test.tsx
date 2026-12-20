@@ -143,4 +143,28 @@ describe("DashboardPage", () => {
     expect(toastErrorMock).not.toHaveBeenCalled();
     expect(screen.queryByRole("heading", { name: "Couldn't load brands" })).not.toBeInTheDocument();
   });
+
+  it("mounts DigestSettings for each brand on the dashboard (#1479)", async () => {
+    apiGetMock.mockResolvedValueOnce({
+      data: {
+        brands: [
+          {
+            id: "brand-1",
+            name: "Nova Reach",
+            challenges: [],
+          },
+        ],
+      },
+    });
+
+    render(<DashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Email Performance Digest" })).toBeInTheDocument();
+    });
+
+    expect(apiGetMock).toHaveBeenCalledWith("/brands/brand-1/digest-preferences", {
+      skipErrorToast: true,
+    });
+  });
 });

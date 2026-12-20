@@ -17,6 +17,7 @@ import { toast } from "@/lib/toast";
 import { BenchmarkPanel } from "./benchmark-panel";
 import { EscrowPanel } from "./escrow-panel";
 import { TeamPanel } from "./team-panel";
+import { DigestSettings } from "./DigestSettings";
 import { RetentionPanel } from "./retention-panel";
 import { InviteCodesPanel } from "./invite-codes-panel";
 import { DuplicateChallengeAction } from "./duplicate-challenge-action";
@@ -603,6 +604,10 @@ export default function DashboardPage() {
                   brand.owner_user_id ? brand.owner_user_id === (session?.user as any)?.id : true
                 }
               />
+
+              <CardContent>
+                <DigestSettings brandId={brand.id} apiToken={apiToken} />
+              </CardContent>
 
               <CardContent>
                 <BenchmarkPanel brandId={brand.id} apiToken={apiToken} />

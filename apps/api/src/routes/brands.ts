@@ -72,6 +72,10 @@ import {
   type RecurrenceRule,
 } from "../db/queries/challenge-templates";
 import {
+  getBrandDigestPreferences,
+  upsertBrandDigestPreferences,
+} from "../db/queries/brand-digest";
+import {
   acquireChallengeLicense,
   getBrandLicenses,
   getUsableLicense,
@@ -1283,6 +1287,42 @@ router.get("/:id/webhooks/deliveries", authenticate, async (req, res) => {
 
   const deliveries = await getBrandWebhookDeliveries(brandId);
   res.json({ deliveries });
+});
+
+const DigestPreferencesSchema = z
+  .object({
+    enabled: z.boolean(),
+    frequency: z.enum(["daily", "weekly", "monthly"]),
+  })
+  .strict();
+
+/**
+ * GET /brands/:id/digest-preferences
+ * Fetch email performance digest preferences for a brand.
+ */
+router.get("/:id/digest-preferences", authenticate, async (req, res) => {
+  const brandId = req.params.id;
+  await assertBrandRole(brandId, req.user!.sub, req.user?.email, "viewer");
+
+  const preferences = await getBrandDigestPreferences(brandId);
+  res.json({ preferences });
+});
+
+/**
+ * PUT /brands/:id/digest-preferences
+ * Create or update email performance digest preferences for a brand.
+ */
+router.put("/:id/digest-preferences", authenticate, async (req, res) => {
+  const brandId = req.params.id;
+  await assertBrandRole(brandId, req.user!.sub, req.user?.email, "editor");
+
+  const parsed = DigestPreferencesSchema.safeParse(req.body);
+  if (!parsed.success) {
+    throw createError("Invalid digest preferences", 400, "VALIDATION_ERROR");
+  }
+
+  const preferences = await upsertBrandDigestPreferences(brandId, parsed.data);
+  res.json({ preferences });
 });
 
 export default router;
