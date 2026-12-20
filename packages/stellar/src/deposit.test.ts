@@ -131,6 +131,103 @@ describe("fetchDepositEvents", () => {
       "Public Global Stellar Network ; September 2015"
     );
   });
+
+  it("handles a transaction with a missing memo gracefully and logs senderAccount as null when absent", async () => {
+    const mockRpc = {
+      getEvents: vi.fn().mockResolvedValue({
+        events: [
+          {
+            txHash: "tx-missing-memo",
+            ledger: 42,
+            ledgerClosedAt: "2026-12-20T00:00:00Z",
+            value: "10000000",
+          },
+          {
+            txHash: "tx-missing-memo-with-sender",
+            ledger: 43,
+            ledgerClosedAt: "2026-12-20T00:01:00Z",
+            value: "20000000",
+            from: "GSENDERACCOUNT123",
+          },
+        ],
+        latestLedger: 100,
+      }),
+      getTransaction: vi.fn().mockResolvedValue({
+        status: "SUCCESS",
+      }),
+    };
+    const mockAsset = {
+      contractId: vi.fn().mockReturnValue("mock-contract-id"),
+    };
+
+    vi.mocked(client.getRpcServer).mockReturnValue(mockRpc as any);
+    vi.mocked(client.getUsdcAsset).mockReturnValue(mockAsset as any);
+    vi.mocked(client.getNetworkConfig).mockReturnValue({
+      networkPassphrase: "Test SDF Network ; September 2015",
+    } as any);
+
+    const result = await fetchDepositEvents("hot-wallet", 1, "testnet");
+
+    expect(result).toEqual({ events: [], latestLedger: 100 });
+    expect(mocks.warn).toHaveBeenCalledWith("Rejecting deposit with invalid memo", {
+      reason: "missing",
+      memo: null,
+      txHash: "tx-missing-memo",
+      senderAccount: null,
+    });
+    expect(mocks.warn).toHaveBeenCalledWith("Rejecting deposit with invalid memo", {
+      reason: "missing",
+      memo: null,
+      txHash: "tx-missing-memo-with-sender",
+      senderAccount: "GSENDERACCOUNT123",
+    });
+  });
+
+  it("returns valid deposit events when txMeta includes a valid v4 UUID memo.text", async () => {
+    const validMemo = "550e8400-e29b-41d4-a716-446655440000";
+    const mockRpc = {
+      getEvents: vi.fn().mockResolvedValue({
+        events: [
+          {
+            txHash: "tx-valid",
+            ledger: 50,
+            ledgerClosedAt: "2026-12-20T00:05:00Z",
+            value: "50000000",
+          },
+        ],
+        latestLedger: 105,
+      }),
+      getTransaction: vi.fn().mockResolvedValue({
+        status: "SUCCESS",
+        memo: { text: validMemo },
+      }),
+    };
+    const mockAsset = {
+      contractId: vi.fn().mockReturnValue("mock-contract-id"),
+    };
+
+    vi.mocked(client.getRpcServer).mockReturnValue(mockRpc as any);
+    vi.mocked(client.getUsdcAsset).mockReturnValue(mockAsset as any);
+    vi.mocked(client.getNetworkConfig).mockReturnValue({
+      networkPassphrase: "Test SDF Network ; September 2015",
+    } as any);
+
+    const result = await fetchDepositEvents("hot-wallet", 1, "testnet");
+
+    expect(result).toEqual({
+      events: [
+        {
+          txHash: "tx-valid",
+          amount: "50000000",
+          memo: validMemo,
+          to: "hot-wallet",
+          ledger: 50,
+          createdAt: "2026-12-20T00:05:00.000Z",
+        },
+      ],
+      latestLedger: 105,
+    });
+  });
 });
 
 describe("getDepositConfirmationCount", () => {

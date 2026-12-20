@@ -33,6 +33,34 @@ export type DepositMemoValidation =
   | { valid: true; memo: string }
   | { valid: false; reason: "missing" | "invalid_format" };
 
+/** Subset of Soroban/Horizon transaction metadata accessed for deposit memos. */
+export interface DepositTransactionMetaShape {
+  memo?: {
+    text?: string | null;
+  } | null;
+}
+
+/** Subset of Soroban/Horizon transfer event metadata accessed for sender logging. */
+export interface DepositRpcEventShape {
+  from?: string | null;
+}
+
+function extractTransactionMemoText(txMeta: unknown): string | null {
+  if (typeof txMeta !== "object" || txMeta === null || !("memo" in txMeta)) {
+    return null;
+  }
+  const { memo } = txMeta as DepositTransactionMetaShape;
+  return typeof memo?.text === "string" ? memo.text : null;
+}
+
+function extractEventSender(event: unknown): string | null {
+  if (typeof event !== "object" || event === null || !("from" in event)) {
+    return null;
+  }
+  const { from } = event as DepositRpcEventShape;
+  return typeof from === "string" ? from : null;
+}
+
 /** Generate an opaque Stellar text memo (maximum 28 UTF-8 bytes). */
 export function generateDepositMemo(): string {
   return randomBytes(18).toString("base64url");
@@ -104,14 +132,14 @@ export async function fetchDepositEvents(
         continue;
       }
 
-      const memo = (txMeta as any).memo?.text ?? null;
+      const memo = extractTransactionMemoText(txMeta);
       const memoValidation = validateDepositMemo(memo);
       if (!memoValidation.valid) {
         warn("Rejecting deposit with invalid memo", {
           reason: memoValidation.reason,
           memo: memo?.slice(0, 28) ?? null,
           txHash: event.txHash,
-          senderAccount: (event as any).from ?? null,
+          senderAccount: extractEventSender(event),
         });
         continue;
       }
@@ -132,7 +160,7 @@ export async function fetchDepositEvents(
   }
 
   return {
-    events: processed.filter((event): event is DepositEvent => event !== undefined),
+    events,
     latestLedger: response.latestLedger,
   };
 }
