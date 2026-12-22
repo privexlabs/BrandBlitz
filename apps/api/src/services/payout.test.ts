@@ -21,12 +21,15 @@ const mocks = vi.hoisted(() => ({
   verifySessionHmac: vi.fn().mockReturnValue(true),
   metricsInc: vi.fn(),
   getLicensePayoutTerms: vi.fn(),
+  query: vi.fn().mockResolvedValue({ rows: [] }),
   logger: {
     info: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
   },
 }));
+
+vi.mock("../db", () => ({ query: mocks.query, longQuery: mocks.query }));
 
 vi.mock("../db/queries/challenges", () => ({
   getChallengeById: mocks.getChallengeById,
@@ -59,6 +62,12 @@ vi.mock("@brandblitz/stellar", () => ({
   isRetriableStellarError: mocks.isRetriableStellarError,
   isInsufficientFeeError: mocks.isInsufficientFeeError,
   EscrowClient: vi.fn(),
+}));
+
+vi.mock("@stellar/stellar-sdk", () => ({
+  StrKey: {
+    isValidEd25519PublicKey: (value: string) => typeof value === "string" && value.startsWith("G") && value.length >= 10,
+  },
 }));
 
 vi.mock("../queues/payout.queue", () => ({
@@ -260,12 +269,17 @@ describe("processPayout", () => {
 
     await processPayout("challenge-1");
 
+    expect(mocks.metricsInc).toHaveBeenCalledWith("payout_skipped_invalid_address_total");
     expect(mocks.logger.error).toHaveBeenCalledWith(
-      "Winner missing Stellar address on file; skipping payout",
+      "Winner has invalid Stellar address; skipping payout",
       expect.objectContaining({
         challengeId: "challenge-1",
         userId: "user-no-address",
       })
+    );
+    expect(mocks.query).toHaveBeenCalledWith(
+      expect.stringContaining("skipped_invalid_address"),
+      ["challenge-1", "user-no-address", ""]
     );
 
     const [recipients] = mocks.submitBatchPayout.mock.calls[0] as [
@@ -274,6 +288,34 @@ describe("processPayout", () => {
 
     expect(recipients).toHaveLength(1);
     expect(recipients[0]?.address).toBe("GCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC3");
+  });
+
+  it("filters and flags a whitespace-only stellarAddress", async () => {
+    mocks.getLeaderboard.mockResolvedValue([
+      buildLeaderboardSession({
+        id: "session-1",
+        user_id: "user-whitespace",
+        total_score: 300,
+        stellar_address: " a ",
+      }),
+    ]);
+
+    await processPayout("challenge-1");
+
+    expect(mocks.metricsInc).toHaveBeenCalledWith("payout_skipped_invalid_address_total");
+    expect(mocks.logger.error).toHaveBeenCalledWith(
+      "Winner has invalid Stellar address; skipping payout",
+      expect.objectContaining({
+        challengeId: "challenge-1",
+        userId: "user-whitespace",
+      })
+    );
+    expect(mocks.query).toHaveBeenCalledWith(
+      expect.stringContaining("skipped_invalid_address"),
+      ["challenge-1", "user-whitespace", "a"]
+    );
+    expect(mocks.submitBatchPayout).not.toHaveBeenCalled();
+    expect(mocks.updateChallengeStatus).toHaveBeenCalledWith("challenge-1", "settled");
   });
 
   it("marks a challenge settled when there are no ranked sessions", async () => {
