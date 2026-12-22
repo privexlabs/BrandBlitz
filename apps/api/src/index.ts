@@ -226,28 +226,38 @@ export async function start(): Promise<void> {
   });
 
   // ── Graceful shutdown ──────────────────────────────────────────────────
+  let shuttingDown = false;
   const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     logger.info(`${signal} received — starting graceful shutdown`);
     isShuttingDown = true;
 
+    const forceExit = setTimeout(() => {
+      logger.error("Graceful shutdown timed out, forcing exit");
+      process.exit(1);
+    }, 60_000);
+    forceExit.unref();
+
     server.close(async () => {
       try {
-        await payoutQueue.close();
-        await leagueQueue.close();
-        await leaderboardRefreshQueue.close();
+        await Promise.all([
+          payoutQueue.close(),
+          leagueQueue.close(),
+          leaderboardRefreshQueue.close(),
+        ]);
         resetChatRooms();
         await closeDb();
         await redis.disconnect();
         logger.info("Shutdown complete");
+        clearTimeout(forceExit);
         process.exit(0);
       } catch (err) {
         logger.error("Error during shutdown", { err });
+        clearTimeout(forceExit);
         process.exit(1);
       }
     });
-
-    // Force exit after 10s if server hasn't closed
-    setTimeout(() => process.exit(1), 10_000).unref();
   };
 
   process.on("SIGTERM", () => shutdown("SIGTERM"));

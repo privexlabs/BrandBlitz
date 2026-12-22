@@ -54,31 +54,66 @@ async function startWorker(): Promise<void> {
     "BullMQ worker started — processing payout + archive + league + gdpr-erasure + referral-bonus + session-timeout + recurring-challenges + challenge-reminders jobs + dead-letter queues"
   );
 
+  let shuttingDown = false;
   const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     logger.info(`${signal} received — closing worker`);
-    clearInterval(evictionMonitor);
-    await payoutWorker.close();
-    await archiveWorker.close();
-    await leagueWorker.close();
-    await gdprErasureWorker.close();
-    await referralBonusWorker.close();
-    await sessionTimeoutWorker.close();
-    await recurringChallengesWorker.close();
-    await challengeReminderWorker.close();
-    await Promise.all(dlqWorkers.map((w) => w.close()));
-    await referralBonusQueue.close();
-    await sessionTimeoutQueue.close();
-    await recurringChallengesQueue.close();
-    await challengeReminderQueue.close();
-    await payoutDlqQueue.close();
-    await referralBonusDlqQueue.close();
-    await leagueDlqQueue.close();
-    await recurringChallengesDlqQueue.close();
-    await closeDb();
-    await redis.disconnect();
-    drainSharedAgent();
-    logger.info("Worker shutdown complete");
-    process.exit(0);
+
+    const workers = [
+      payoutWorker,
+      archiveWorker,
+      leagueWorker,
+      gdprErasureWorker,
+      referralBonusWorker,
+      sessionTimeoutWorker,
+      recurringChallengesWorker,
+      challengeReminderWorker,
+      ...dlqWorkers,
+    ];
+
+    const forceExit = setTimeout(() => {
+      logger.error("Worker shutdown timed out, forcing worker close");
+      void Promise.allSettled(workers.map((w) => w.close(true))).finally(() => {
+        process.exit(1);
+      });
+    }, 60_000);
+    forceExit.unref();
+
+    try {
+      clearInterval(evictionMonitor);
+      const closeResults = await Promise.allSettled(workers.map((w) => w.close()));
+      const failed = closeResults.filter((r) => r.status === "rejected");
+      if (failed.length > 0) {
+        logger.warn("Some workers did not close cleanly before timeout", {
+          failedCount: failed.length,
+        });
+      }
+
+      await Promise.allSettled([
+        referralBonusQueue.close(),
+        sessionTimeoutQueue.close(),
+        recurringChallengesQueue.close(),
+        challengeReminderQueue.close(),
+        payoutDlqQueue.close(),
+        referralBonusDlqQueue.close(),
+        leagueDlqQueue.close(),
+        recurringChallengesDlqQueue.close(),
+      ]);
+      await closeDb();
+      await redis.disconnect();
+      drainSharedAgent();
+      logger.info("Worker shutdown complete", {
+        drainedWorkers: closeResults.length - failed.length,
+        totalWorkers: closeResults.length,
+      });
+      clearTimeout(forceExit);
+      process.exit(0);
+    } catch (err) {
+      logger.error("Error during worker shutdown", { err });
+      clearTimeout(forceExit);
+      process.exit(1);
+    }
   };
 
   process.on("SIGTERM", () => shutdown("SIGTERM"));

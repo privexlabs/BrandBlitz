@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   getLicensePayoutTerms: vi.fn(),
 }));
 
-vi.mock("../db", () => ({ query: mocks.query }));
+vi.mock("../db", () => ({ query: mocks.query, longQuery: mocks.query }));
 vi.mock("../db/queries/challenges", () => ({
   getChallengeById: mocks.getChallengeById,
   updateChallengeStatus: mocks.updateChallengeStatus,
@@ -29,6 +29,12 @@ vi.mock("../db/queries/payouts", () => ({
 vi.mock("@brandblitz/stellar", () => ({
   submitBatchPayout: mocks.submitBatchPayout,
   isRetriableStellarError: vi.fn().mockReturnValue(false),
+}));
+
+vi.mock("@stellar/stellar-sdk", () => ({
+  StrKey: {
+    isValidEd25519PublicKey: (value: string) => typeof value === "string" && value.startsWith("G") && value.length >= 10,
+  },
 }));
 vi.mock("../lib/integrity", () => ({
   verifySessionHmac: mocks.verifySessionHmac,
