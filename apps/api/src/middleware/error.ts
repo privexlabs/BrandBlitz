@@ -13,6 +13,17 @@ export interface ApiError extends Error {
   remainingMs?: number;
 }
 
+const EMAIL_PII_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const BEARER_PII_RE = /\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi;
+const PHONE_PII_RE = /\+\d[\d\s()-]{7,}\d/g;
+
+export function redactPii(text: string): string {
+  return text
+    .replace(BEARER_PII_RE, "Bearer [REDACTED]")
+    .replace(EMAIL_PII_RE, "[REDACTED_EMAIL]")
+    .replace(PHONE_PII_RE, "[REDACTED_PHONE]");
+}
+
 /**
  * Express 5 global error handler.
  * Express 5 automatically catches async errors — no need for try/catch in route handlers.
@@ -72,6 +83,8 @@ export function errorHandler(
 
   if (isServerError) {
     message = "Internal Server Error";
+  } else if (typeof message === "string") {
+    message = redactPii(message);
   }
 
   if (isServerError) {
@@ -117,7 +130,7 @@ export function errorHandler(
   if (!(isProduction && isServerError) && err instanceof ZodError) {
     payload.details = err.issues.map((issue) => ({
       path: issue.path,
-      message: issue.message,
+      message: redactPii(issue.message),
       code: issue.code,
       // Surface the rejected field names when strict() rejects unknown keys.
       ...(issue.code === "unrecognized_keys"
