@@ -2,7 +2,13 @@ import { query } from "../index";
 import { usdcToStroops } from "../../lib/usdc";
 import { encodeCursor, buildCursorWhereSimple, decodeCursorSafe } from "../pagination";
 
-export type PayoutStatus = "pending" | "sent" | "confirmed" | "failed" | "skipped_dust";
+export type PayoutStatus =
+  | "pending"
+  | "sent"
+  | "confirmed"
+  | "failed"
+  | "skipped_dust"
+  | "skipped_invalid_address";
 
 export interface Payout {
   id: string;

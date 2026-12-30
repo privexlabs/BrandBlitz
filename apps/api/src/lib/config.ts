@@ -47,6 +47,8 @@ function loadConfig(): Readonly<Config> {
       WEBHOOK_SECRET: resolveSecret(process.env, "WEBHOOK_SECRET"),
       // Support legacy env-var aliases so existing deployments keep working.
       TWILIO_SERVICE_SID: process.env.TWILIO_SERVICE_SID ?? process.env.TWILIO_VERIFY_SERVICE_SID,
+      TWILIO_VERIFY_SERVICE_SID:
+        process.env.TWILIO_VERIFY_SERVICE_SID ?? process.env.TWILIO_SERVICE_SID,
     });
 
     // Log non-secret config values at startup so operators can verify what

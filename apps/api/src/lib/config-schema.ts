@@ -72,7 +72,7 @@ export const configSchema = z.object({
   S3_PUBLIC_URL: z.string().url(),
   S3_FORCE_PATH_STYLE: z.coerce.boolean().default(false),
 
-  // Twilio
+  // Twilio (exactly one of *_VERIFY_SERVICE_SID or *_SERVICE_SID required when configured)
   TWILIO_ACCOUNT_SID: z.string().optional(),
   TWILIO_AUTH_TOKEN: z.string().optional(),
   TWILIO_SERVICE_SID: z.string().optional(),
@@ -118,5 +118,19 @@ export const configSchema = z.object({
       message: "WEB_PUSH_VAPID_SUBJECT must be a mailto: or https:// URI",
     })
     .default("mailto:notifications@brandblitz.app"),
+}).superRefine((value, ctx) => {
+  const hasVerifySid = Boolean(value.TWILIO_VERIFY_SERVICE_SID?.trim());
+  const hasLegacySid = Boolean(value.TWILIO_SERVICE_SID?.trim());
+  const hasTwilioConfig =
+    Boolean(value.TWILIO_ACCOUNT_SID?.trim()) || Boolean(value.TWILIO_AUTH_TOKEN?.trim()) || hasVerifySid || hasLegacySid;
+
+  if (hasTwilioConfig && !hasVerifySid && !hasLegacySid) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["TWILIO_VERIFY_SERVICE_SID"],
+      message:
+        "Set TWILIO_VERIFY_SERVICE_SID (recommended) or TWILIO_SERVICE_SID when Twilio is configured",
+    });
+  }
 });
 export type Config = z.infer<typeof configSchema>;

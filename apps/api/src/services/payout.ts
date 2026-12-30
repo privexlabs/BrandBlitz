@@ -4,6 +4,7 @@ import {
   isInsufficientFeeError,
   type PayoutRecipient,
 } from "@brandblitz/stellar";
+import { StrKey } from "@stellar/stellar-sdk";
 import type { NetworkName } from "@brandblitz/stellar";
 import { EscrowClient, type EscrowRecipient } from "@brandblitz/stellar";
 import { getLeaderboard } from "../db/queries/sessions";
@@ -24,7 +25,7 @@ import { config } from "../lib/config";
 import { redis, stellarSequenceStore } from "../lib/redis";
 import { verifySessionHmac } from "../lib/integrity";
 import { queueReferralBonusForPayout } from "./referrals";
-import { query } from "../db";
+import { longQuery as query } from "../db";
 import { getLicensePayoutTerms } from "../db/queries/challenge-licenses";
 import { getChallengeTeamLeaderboard, splitTeamPayout } from "../db/queries/challenge-teams";
 import { dispatchNotification } from "./notifications";
@@ -154,14 +155,56 @@ export async function processPayout(challengeId: string): Promise<void> {
     }))
   );
 
-  const eligibleWinners = ranked.filter((winner) => {
-    if (winner.stellarAddress) return true;
-    logger.error("Winner missing Stellar address on file; skipping payout", {
+  const eligibleWinners: typeof ranked = [];
+  for (const winner of ranked) {
+    if (StrKey.isValidEd25519PublicKey(winner.stellarAddress)) {
+      eligibleWinners.push(winner);
+      continue;
+    }
+
+    metrics.inc("payout_skipped_invalid_address_total");
+    logger.error("Winner has invalid Stellar address; skipping payout", {
       challengeId,
       userId: winner.userId,
     });
-    return false;
-  });
+
+    try {
+      await query(
+        `INSERT INTO payouts (challenge_id, user_id, stellar_address, amount_stroops, status, error_message)
+         VALUES ($1, $2, $3, 0, 'skipped_invalid_address', 'invalid stellar address')
+         ON CONFLICT (challenge_id, user_id) DO UPDATE
+           SET stellar_address = EXCLUDED.stellar_address,
+               status = CASE
+                 WHEN payouts.status IN ('sent', 'confirmed', 'skipped_invalid_address') THEN payouts.status
+                 ELSE 'skipped_invalid_address'
+               END,
+               error_message = CASE
+                 WHEN payouts.status IN ('sent', 'confirmed', 'skipped_invalid_address') THEN payouts.error_message
+                 ELSE 'invalid stellar address'
+               END`,
+        [challengeId, winner.userId, winner.stellarAddress]
+      );
+    } catch (err) {
+      if (isFraudBlockError(err)) {
+        logger.warn("Payout blocked by DB fraud guard", {
+          challengeId,
+          userId: winner.userId,
+        });
+        await query(
+          `INSERT INTO audit_log (actor_id, action, entity, entity_key, after)
+           VALUES (NULL, $1, $2, $3, $4::jsonb)`,
+          [
+            "payout_blocked_fraud",
+            "payout",
+            `${challengeId}:${winner.userId}`,
+            JSON.stringify({ challengeId, userId: winner.userId }),
+          ]
+        );
+        continue;
+      }
+      throw err;
+    }
+  }
 
   const totalPoints = eligibleWinners.reduce((acc, s) => acc + s.totalScore, 0);
   const tierResult = await query<{ id: string; prize_pool_stroops: string }>(
