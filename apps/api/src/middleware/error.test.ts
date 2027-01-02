@@ -1,28 +1,39 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { BadRequestError } from "@stellar/stellar-sdk";
-import { createError, errorHandler } from "./error";
+import { createError, errorHandler, redactPii } from "./error";
 
 // ── Module mocks ─────────────────────────────────────────────────────────────
 // vi.hoisted() creates variables that are safe to reference inside vi.mock
 // factories (they run before the factories, avoiding the TDZ problem).
-const { captureExceptionSyncMock } = vi.hoisted(() => ({
+const { captureExceptionSyncMock, mockQuery, loggerMock } = vi.hoisted(() => ({
   captureExceptionSyncMock: vi.fn(),
+  mockQuery: vi.fn(),
+  loggerMock: { error: vi.fn(), warn: vi.fn(), info: vi.fn() },
+}));
+
+vi.mock("../lib/config", () => ({
+  config: { NODE_ENV: "production" },
+}));
+
+vi.mock("../db/index", () => ({
+  query: mockQuery,
 }));
 
 // Prevent logger → config → process.exit chain when env vars are absent.
 vi.mock("../lib/logger", () => ({
-  logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() },
+  logger: loggerMock,
 }));
 
 vi.mock("../lib/sentry", () => ({
   captureExceptionSync: captureExceptionSyncMock,
 }));
 
-function makeRequest() {
+function makeRequest(overrides: Record<string, unknown> = {}) {
   return {
     method: "POST",
     url: "/test",
+    ...overrides,
   } as any;
 }
 
@@ -42,6 +53,10 @@ describe("error middleware", () => {
 
   beforeEach(() => {
     originalEnv = process.env.NODE_ENV;
+    mockQuery.mockReset();
+    loggerMock.error.mockReset();
+    loggerMock.warn.mockReset();
+    captureExceptionSyncMock.mockReset();
   });
 
   afterEach(() => {
@@ -152,6 +167,77 @@ describe("error middleware", () => {
     });
   });
 
+  it("includes unrecognized_keys in ZodError 400 details for strict schemas", () => {
+    process.env.NODE_ENV = "production";
+    const req = makeRequest();
+    const res = makeResponse();
+    const schema = z.object({ name: z.string() }).strict();
+    const parseResult = schema.safeParse({ name: "Brand", extraField: true });
+
+    expect(parseResult.success).toBe(false);
+    if (parseResult.success) return;
+
+    errorHandler(parseResult.error, req, res, vi.fn());
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    const payload = res.json.mock.calls[0][0];
+    expect(payload.error).toBe("Validation Error");
+    expect(payload.details[0]).toMatchObject({
+      code: "unrecognized_keys",
+      keys: ["extraField"],
+    });
+  });
+
+  it("returns 401 with structured envelope for authentication errors without Sentry capture", () => {
+    process.env.NODE_ENV = "production";
+    const req = makeRequest();
+    const res = makeResponse();
+    const authErr = createError("Authentication required", 401, "UNAUTHORIZED");
+    authErr.stack = "auth-stack-should-not-leak";
+
+    errorHandler(authErr, req, res, vi.fn());
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith({
+      error: "Authentication required",
+      code: "UNAUTHORIZED",
+    });
+    const payload = res.json.mock.calls[0][0];
+    expect(payload.stack).toBeUndefined();
+    expect(payload.requestId).toBeUndefined();
+    expect(captureExceptionSyncMock).not.toHaveBeenCalled();
+  });
+
+  it("surfaces remainingMs and retryAfter hints on 4xx responses but hides them on production 5xx", () => {
+    process.env.NODE_ENV = "production";
+
+    const rateErr = createError("Too many attempts", 429, "RATE_LIMITED");
+    rateErr.retryAfter = 30;
+    rateErr.remainingMs = 29500;
+    const res429 = makeResponse();
+    errorHandler(rateErr, makeRequest(), res429, vi.fn());
+
+    expect(res429.status).toHaveBeenCalledWith(429);
+    expect(res429.json).toHaveBeenCalledWith({
+      error: "Too many attempts",
+      code: "RATE_LIMITED",
+      retryAfter: 30,
+      remainingMs: 29500,
+    });
+
+    const serverErr = createError("Upstream failure", 503, "UPSTREAM_DOWN");
+    serverErr.retryAfter = 60;
+    serverErr.remainingMs = 60000;
+    const res503 = makeResponse();
+    errorHandler(serverErr, makeRequest(), res503, vi.fn());
+
+    expect(res503.status).toHaveBeenCalledWith(503);
+    expect(res503.json).toHaveBeenCalledWith({
+      error: "Internal Server Error",
+      requestId: "req-test-123",
+    });
+  });
+
   it("maps Stellar BadRequestError to 400", () => {
     process.env.NODE_ENV = "production";
     const req = makeRequest();
@@ -162,6 +248,93 @@ describe("error middleware", () => {
 
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.json).toHaveBeenCalledWith({ error: "Stellar bad request" });
+  });
+
+  describe("PII redaction in error responses", () => {
+    it("redacts emails, phone numbers, and Bearer credentials in 4xx error messages", () => {
+      process.env.NODE_ENV = "production";
+      const req = makeRequest();
+      const res = makeResponse();
+      const err = createError(
+        "Session rejected for alice.user@example.com (+1 415-555-0199) using Bearer tok_test_placeholder_987",
+        401,
+        "SESSION_INVALID"
+      );
+
+      errorHandler(err, req, res, vi.fn());
+
+      expect(res.status).toHaveBeenCalledWith(401);
+      const payload = res.json.mock.calls[0][0];
+      expect(payload.code).toBe("SESSION_INVALID");
+      expect(payload.error).not.toContain("alice.user@example.com");
+      expect(payload.error).not.toContain("+1 415-555-0199");
+      expect(payload.error).not.toContain("tok_test_placeholder_987");
+      expect(payload.error).toContain("[REDACTED_EMAIL]");
+      expect(payload.error).toContain("[REDACTED_PHONE]");
+      expect(payload.error).toContain("Bearer [REDACTED]");
+    });
+
+    it("never leaks PII embedded in unexpected 500 or database error messages", () => {
+      process.env.NODE_ENV = "production";
+      const req = makeRequest();
+      const res = makeResponse();
+      const unexpected = new Error(
+        "Query failed for email=secret.person@example.org phone=+44 20 7946 0958"
+      );
+
+      errorHandler(unexpected, req, res, vi.fn());
+
+      expect(res.status).toHaveBeenCalledWith(500);
+      const serialized = JSON.stringify(res.json.mock.calls[0][0]);
+      expect(serialized).not.toContain("secret.person@example.org");
+      expect(serialized).not.toContain("7946 0958");
+      expect(res.json).toHaveBeenCalledWith({
+        error: "Internal Server Error",
+        requestId: "req-test-123",
+      });
+    });
+
+    it("redactPii helper preserves non-PII messages unchanged", () => {
+      expect(redactPii("Validation Error")).toBe("Validation Error");
+      expect(redactPii("Invalid email alice@example.com")).toBe("Invalid email [REDACTED_EMAIL]");
+    });
+  });
+
+  describe("Session abandonment on request error", () => {
+    it("marks attached warmup/active game session as abandoned best-effort", () => {
+      process.env.NODE_ENV = "production";
+      mockQuery.mockResolvedValueOnce({ rowCount: 1 });
+      const req = makeRequest({ session: { id: "sess-abc-123" } });
+      const res = makeResponse();
+
+      errorHandler(new Error("Route crashed"), req, res, vi.fn());
+
+      expect(mockQuery).toHaveBeenCalledOnce();
+      expect(mockQuery).toHaveBeenCalledWith(
+        expect.stringContaining("UPDATE game_sessions"),
+        ["sess-abc-123"]
+      );
+      expect(res.status).toHaveBeenCalledWith(500);
+    });
+
+    it("logs a warning and still sends the error response when session update rejects", async () => {
+      process.env.NODE_ENV = "production";
+      mockQuery.mockRejectedValueOnce(new Error("db write unavailable"));
+      const req = makeRequest({ session: { id: "sess-fail-999" } });
+      const res = makeResponse();
+
+      errorHandler(createError("Unauthorized", 401, "UNAUTHORIZED"), req, res, vi.fn());
+      await Promise.resolve();
+
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(loggerMock.warn).toHaveBeenCalledWith(
+        "Failed to mark session as abandoned after error handler",
+        expect.objectContaining({
+          sessionId: "sess-fail-999",
+          error: "db write unavailable",
+        })
+      );
+    });
   });
 
   describe("Database constraint validation (FK, unique, check, error shapes)", () => {
